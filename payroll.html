@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Wash2U Payroll</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, Arial, sans-serif; margin: 0; background: #f4f6f8; color: #1d2733; }
+  header { background: #0f4c81; color: #fff; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { margin: 0; font-size: 18px; }
+  main { max-width: 1200px; margin: 0 auto; padding: 16px; }
+  button { background: #0f4c81; color: #fff; border: 0; padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+  button:hover { opacity: .9; }
+  button.danger { background: #c0392b; }
+  button.light { background: #e3e8ee; color: #1d2733; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  input, select { padding: 8px; border: 1px solid #c5ced8; border-radius: 6px; font-size: 14px; width: 100%; background: #fff; }
+  label { display: block; font-size: 13px; color: #44566b; }
+  .bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+  .bar label { min-width: 170px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+  .tabs button { background: #e3e8ee; color: #1d2733; }
+  .tabs button.active { background: #0f4c81; color: #fff; }
+  .card { background: #fff; border-radius: 10px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .card h3 { margin: 0 0 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; background: #fff; }
+  th, td { border: 1px solid #dde3ea; padding: 6px 8px; text-align: left; white-space: nowrap; }
+  th { background: #eef2f6; }
+  td.num, th.num { text-align: right; }
+  .scroll { overflow-x: auto; background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .att td, .att th { text-align: center; padding: 4px; min-width: 34px; }
+  .att td.name, .att th.name { text-align: left; position: sticky; left: 0; background: #fff; min-width: 130px; }
+  .att th.today { background: #ffd966; }
+  .att td.cell { cursor: pointer; user-select: none; }
+  .att td.cell:hover { background: #e6f0fa; }
+  .att td.on { background: #c8efd4; font-weight: bold; color: #1e7a3c; }
+  .att td.off { background: #f7c9c4; font-weight: bold; color: #a52a1f; }
+  tr.over td { background: #fff3cd; }
+  .warn { color: #b26a00; font-weight: 600; }
+  .total td { font-weight: bold; background: #eef2f6; }
+  #login { max-width: 360px; margin: 80px auto; }
+  .err { color: #c0392b; font-size: 13px; min-height: 18px; }
+  .hint { font-size: 13px; color: #5a6b7d; margin: 6px 0 12px; }
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #1d2733; color: #fff; padding: 10px 16px; border-radius: 8px; display: none; max-width: 90%; z-index: 9; }
+  #toast.warn-t { background: #b26a00; }
+  @media print { header, .bar, .tabs, .noprint { display: none !important; } body { background: #fff; } }
+</style>
+</head>
+<body>
+
+<div id="login" class="card">
+  <h3>Wash2U Payroll - Login</h3>
+  <label>Email<input id="l_email" type="email" autocomplete="username"></label><br>
+  <label>Password<input id="l_pass" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()"></label>
+  <p class="err" id="l_err"></p>
+  <button onclick="login()">Login</button>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <h1>Wash2U Payroll</h1>
+    <button class="light" onclick="logout()">Logout</button>
+  </header>
+  <main id="main"></main>
+</div>
+<div id="toast"></div>
+
+<script>
+// ====== CONFIG ======
+const SUPABASE_URL = 'https://emvdwiinfepfnvgptvjs.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_pIHMH7-F5S38P1HcAnULZQ_EXK24y0b';
+const ADVANCE_LIMIT_PCT = 0.7; // advance limit = 70% of pay earned so far
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+// ====== STATE ======
+const pad = n => String(n).padStart(2, '0');
+const now = new Date();
+const S = {
+  branches: [], branchId: null,
+  month: now.getFullYear() + '-' + pad(now.getMonth() + 1),
+  tab: 'employees', employees: [], attendance: [], advances: [], records: [], editingId: null
+};
+
+// ====== HELPERS ======
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const rm = n => 'RM ' + Number(n || 0).toFixed(2);
+function todayStr() { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+function toast(msg, warn) {
+  const t = $('toast'); t.textContent = msg; t.className = warn ? 'warn-t' : '';
+  t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', warn ? 6000 : 2500);
+}
+function ok(res) { if (res.error) { alert(res.error.message); return false; } return true; }
+function monthInfo() {
+  const [y, m] = S.month.split('-').map(Number);
+  const days = new Date(y, m, 0).getDate();
+  return { days, first: S.month + '-01', last: S.month + '-' + pad(days) };
+}
+// A day is "counted" as worked (green) if it is today or earlier, and not before the employee's start date
+function isCounted(e, date) {
+  if (date > todayStr()) return false;
+  if (e.pay_type === 'daily' && e.start_date && date < e.start_date) return false;
+  return true;
+}
+
+// ====== AUTH ======
+async function login() {
+  const { error } = await db.auth.signInWithPassword({ email: $('l_email').value.trim(), password: $('l_pass').value });
+  if (error) { $('l_err').textContent = error.message; return; }
+  start();
+}
+async function logout() { await db.auth.signOut(); location.reload(); }
+async function start() {
+  const { data } = await db.auth.getSession();
+  if (!data.session) { $('login').hidden = false; $('app').hidden = true; return; }
+  $('login').hidden = true; $('app').hidden = false;
+  await loadBranches(); await refresh();
+}
+
+// ====== DATA LOADING ======
+async function loadBranches() {
+  const res = await db.from('branches').select('*').order('created_at');
+  if (!ok(res)) return;
+  S.branches = res.data;
+  if (!S.branchId || !S.branches.find(b => b.id === S.branchId)) S.branchId = S.branches[0]?.id || null;
+}
+async function loadBranchData() {
+  if (!S.branchId) { S.employees = []; S.attendance = []; S.advances = []; S.records = []; return; }
+  const { first, last } = monthInfo();
+  const e = await db.from('employees').select('*').eq('branch_id', S.branchId).order('name');
+  S.employees = e.data || [];
+  const ids = S.employees.map(x => x.id);
+  if (ids.length) {
+    const [a, v] = await Promise.all([
+      db.from('attendance').select('*').in('employee_id', ids).gte('work_date', first).lte('work_date', last),
+      db.from('advances').select('*').in('employee_id', ids).gte('advance_date', first).lte('advance_date', last).order('advance_date')
+    ]);
+    S.attendance = a.data || []; S.advances = v.data || [];
+  } else { S.attendance = []; S.advances = []; }
+  const r = await db.from('payroll_records').select('*').eq('branch_id', S.branchId).eq('month', first).order('employee_name');
+  S.records = r.data || [];
+}
+async function refresh() { await loadBranchData(); render(); }
+
+// ====== CALCULATION ======
+// Everyone is "worked" by default. Only OFF days are recorded.
+function calc(e) {
+  const { days } = monthInfo();
+  const offDates = new Set(S.attendance.filter(a => a.employee_id === e.id && a.status === 'off').map(a => a.work_date));
+  const adv = S.advances.filter(a => a.employee_id === e.id).reduce((s, a) => s + Number(a.amount), 0);
+  let worked = 0, off = 0, base = 0, bonus = 0;
+  if (e.pay_type === 'monthly') {
+    off = offDates.size;
+    worked = days - off;
+    base = Number(e.monthly_salary);
+    // unused off days => paid extra; extra off days beyond allowed => deducted (bonus becomes negative)
+    bonus = (Number(e.allowed_off_days) - off) * Number(e.off_day_bonus);
+  } else {
+    let counted = 0;
+    for (let d = 1; d <= days; d++) {
+      const date = S.month + '-' + pad(d);
+      if (!isCounted(e, date)) continue;
+      counted++;
+      if (offDates.has(date)) off++;
+    }
+    worked = counted - off;
+    base = worked * Number(e.daily_rate);
+  }
+  const gross = base + bonus;
+  const limit = base * ADVANCE_LIMIT_PCT; // monthly: 70% of salary; daily: 70% of earned so far
+  return { worked, off, base, bonus, gross, adv, net: gross - adv, limit, over: adv > limit + 0.0001,
+           rate: e.pay_type === 'monthly' ? e.monthly_salary : e.daily_rate };
+}
+
+// ====== RENDER ======
+function render() {
+  const sc = document.querySelector('.scroll'); const sx = sc ? sc.scrollLeft : 0;
+  let h = `<div class="bar">
+    <label>Branch <select onchange="changeBranch(this.value)">${S.branches.map(b => `<option value="${b.id}" ${b.id === S.branchId ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
+    <button onclick="addBranch()">+ Branch</button>
+    <button class="danger" onclick="delBranch()" ${S.branchId ? '' : 'disabled'}>Delete branch</button>
+    <label>Month <input type="month" value="${S.month}" onchange="changeMonth(this.value)"></label>
+  </div>
+  <div class="tabs">${['employees', 'attendance', 'advances', 'payroll'].map(t =>
+    `<button class="${S.tab === t ? 'active' : ''}" onclick="setTab('${t}')">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>`;
+  if (!S.branchId) h += '<div class="card">Add your first branch with the "+ Branch" button to begin.</div>';
+  else h += ({ employees: viewEmployees, attendance: viewAttendance, advances: viewAdvances, payroll: viewPayroll })[S.tab]();
+  $('main').innerHTML = h;
+  const sc2 = document.querySelector('.scroll'); if (sc2) sc2.scrollLeft = sx;
+  if (S.branchId && S.tab === 'employees') typeChanged();
+}
+function setTab(t) { S.tab = t; render(); }
+function changeBranch(v) { S.branchId = v; S.editingId = null; refresh(); }
+function changeMonth(v) { if (!v) return; S.month = v; refresh(); }
+
+async function addBranch() {
+  const name = (prompt('Branch name') || '').trim(); if (!name) return;
+  const res = await db.from('branches').insert({ name }).select().single();
+  if (!ok(res)) return;
+  S.branchId = res.data.id; await loadBranches(); await refresh();
+}
+async function delBranch() {
+  if (!confirm('Delete this branch and ALL its employees, attendance and advances?\nSaved payroll records are kept.')) return;
+  if (!ok(await db.from('branches').delete().eq('id', S.branchId))) return;
+  S.branchId = null; await loadBranches(); await refresh();
+}
+
+// ====== EMPLOYEES ======
+function viewEmployees() {
+  const ed = S.employees.find(e => e.id === S.editingId) ||
+    { name: '', pay_type: 'monthly', monthly_salary: '', daily_rate: '', allowed_off_days: 2, off_day_bonus: 70, start_date: '' };
+  return `<div class="card noprint"><h3>${S.editingId ? 'Edit' : 'Add'} employee</h3>
+    <div class="grid">
+      <label>Name<input id="e_name" value="${esc(ed.name)}"></label>
+      <label>Pay type<select id="e_type" onchange="typeChanged()">
+        <option value="monthly" ${ed.pay_type === 'monthly' ? 'selected' : ''}>Monthly salary</option>
+        <option value="daily" ${ed.pay_type === 'daily' ? 'selected' : ''}>Daily rate</option></select></label>
+      <label class="f-monthly">Monthly salary (RM)<input id="e_monthly" type="number" step="0.01" value="${ed.monthly_salary}"></label>
+      <label class="f-monthly">Allowed off days / month<input id="e_off" type="number" value="${ed.allowed_off_days}"></label>
+      <label class="f-monthly">Per-day amount (RM): paid per unused off day, deducted per extra off day<input id="e_bonus" type="number" step="0.01" value="${ed.off_day_bonus}"></label>
+      <label class="f-daily">Daily rate (RM)<input id="e_daily" type="number" step="0.01" value="${ed.daily_rate}"></label>
+      <label class="f-daily">Start date (optional, days before this are not counted)<input id="e_start" type="date" value="${ed.start_date || ''}"></label>
+    </div>
+    <button onclick="saveEmployee()">${S.editingId ? 'Update' : 'Add'}</button>
+    ${S.editingId ? '<button class="light" onclick="cancelEdit()">Cancel</button>' : ''}
+  </div>
+  <div class="scroll"><table><tr><th>Name</th><th>Type</th><th class="num">Rate</th><th>Rule</th><th class="noprint"></th></tr>
+  ${S.employees.map(e => `<tr><td>${esc(e.name)}</td>
+    <td>${e.pay_type === 'monthly' ? 'Monthly' : 'Daily'}</td>
+    <td class="num">${e.pay_type === 'monthly' ? rm(e.monthly_salary) + ' / month' : rm(e.daily_rate) + ' / day'}</td>
+    <td>${e.pay_type === 'monthly' ? e.allowed_off_days + ' days off allowed; ' + rm(e.off_day_bonus) + ' per unused day (+) / extra day (-)' : (e.start_date ? 'Starts ' + e.start_date : '-')}</td>
+    <td class="noprint"><button class="light" onclick="editEmployee('${e.id}')">Edit</button>
+    <button class="danger" onclick="delEmployee('${e.id}')">Delete</button></td></tr>`).join('') ||
+    '<tr><td colspan="5">No employees yet.</td></tr>'}</table></div>`;
+}
+function typeChanged() {
+  const t = $('e_type').value;
+  document.querySelectorAll('.f-monthly').forEach(el => el.style.display = t === 'monthly' ? '' : 'none');
+  document.querySelectorAll('.f-daily').forEach(el => el.style.display = t === 'daily' ? '' : 'none');
+}
+async function saveEmployee() {
+  const v = id => $(id).value;
+  const type = v('e_type');
+  const row = { branch_id: S.branchId, name: v('e_name').trim(), pay_type: type,
+    monthly_salary: +v('e_monthly') || 0, daily_rate: +v('e_daily') || 0,
+    allowed_off_days: +v('e_off') || 0, off_day_bonus: +v('e_bonus') || 0,
+    start_date: type === 'daily' ? (v('e_start') || null) : null };
+  if (!row.name) return alert('Please enter a name');
+  const res = S.editingId ? await db.from('employees').update(row).eq('id', S.editingId) : await db.from('employees').insert(row);
+  if (!ok(res)) return;
+  S.editingId = null; toast('Saved'); await refresh();
+}
+function editEmployee(id) { S.editingId = id; render(); window.scrollTo(0, 0); }
+function cancelEdit() { S.editingId = null; render(); }
+async function delEmployee(id) {
+  if (!confirm('Delete this employee and their attendance/advances? Saved payroll records are kept.')) return;
+  if (!ok(await db.from('employees').delete().eq('id', id))) return;
+  await refresh();
+}
+
+// ====== ATTENDANCE ======
+function viewAttendance() {
+  if (!S.employees.length) return '<div class="card">No employees in this branch yet.</div>';
+  const { days } = monthInfo();
+  const t = todayStr();
+  const offSet = new Set(S.attendance.filter(a => a.status === 'off').map(a => a.employee_id + '|' + a.work_date));
+  let head = '<tr><th class="name">Employee</th>';
+  for (let d = 1; d <= days; d++) head += `<th class="${S.month + '-' + pad(d) === t ? 'today' : ''}">${d}</th>`;
+  head += '<th>Total</th></tr>';
+  const rows = S.employees.map(e => {
+    let cells = '';
+    for (let d = 1; d <= days; d++) {
+      const date = S.month + '-' + pad(d);
+      const isOff = offSet.has(e.id + '|' + date);
+      const cls = isOff ? 'off' : (isCounted(e, date) ? 'on' : '');
+      cells += `<td class="cell ${cls}" onclick="toggleDay('${e.id}','${date}')">${isOff ? 'OFF' : (cls === 'on' ? '✓' : '')}</td>`;
+    }
+    const c = calc(e);
+    return `<tr><td class="name">${esc(e.name)}<br><small>${e.pay_type === 'monthly' ? 'Monthly' : 'Daily'}</small></td>${cells}
+      <td><b>${c.worked} worked<br>${c.off} off</b></td></tr>`;
+  }).join('');
+  return `<div class="hint">Days up to today are automatically <b style="color:#1e7a3c">green ✓ (worked)</b>. Click a day to mark it <b style="color:#a52a1f">red OFF (did not come)</b>. Click again to undo. Future days stay blank until they arrive (you can still click a future day to pre-mark leave).</div>
+    <div class="scroll"><table class="att">${head}${rows}</table></div>`;
+}
+async function toggleDay(empId, date) {
+  const ex = S.attendance.find(a => a.employee_id === empId && a.work_date === date);
+  if (ex) {
+    if (!ok(await db.from('attendance').delete().eq('id', ex.id))) return;
+    S.attendance = S.attendance.filter(a => a.id !== ex.id);
+  } else {
+    const res = await db.from('attendance').insert({ employee_id: empId, work_date: date, status: 'off' }).select().single();
+    if (!ok(res)) return;
+    S.attendance.push(res.data);
+  }
+  render();
+}
+
+// ====== ADVANCES ======
+function viewAdvances() {
+  if (!S.employees.length) return '<div class="card">No employees in this branch yet.</div>';
+  const { first, last } = monthInfo();
+  const t = todayStr();
+  const defDate = t.startsWith(S.month) ? t : first;
+  const sum = S.employees.map(e => {
+    const c = calc(e);
+    return `<tr class="${c.over ? 'over' : ''}"><td>${esc(e.name)}</td><td class="num">${rm(c.base)}</td><td class="num">${rm(c.limit)}</td>
+      <td class="num">${rm(c.adv)}</td><td class="num">${rm(Math.max(0, c.limit - c.adv))}</td>
+      <td>${c.over ? '<span class="warn">⚠ Over 70% limit</span>' : ''}</td></tr>`;
+  }).join('');
+  const list = S.advances.map(a => {
+    const e = S.employees.find(x => x.id === a.employee_id);
+    return `<tr><td>${a.advance_date}</td><td>${esc(e?.name)}</td><td class="num">${rm(a.amount)}</td><td>${esc(a.note)}</td>
+      <td class="noprint"><button class="danger" onclick="delAdvance('${a.id}')">Delete</button></td></tr>`;
+  }).join('') || '<tr><td colspan="5">No advances this month.</td></tr>';
+  return `<div class="card noprint"><h3>Add advance</h3>
+    <div class="grid">
+      <label>Employee<select id="a_emp">${S.employees.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select></label>
+      <label>Date<input id="a_date" type="date" value="${defDate}" min="${first}" max="${last}"></label>
+      <label>Amount (RM)<input id="a_amt" type="number" step="0.01"></label>
+      <label>Note<input id="a_note"></label>
+    </div><button onclick="addAdvance()">Add advance</button></div>
+    <div class="scroll" style="margin-bottom:16px"><table>
+      <tr><th>Employee</th><th class="num">Earned so far</th><th class="num">70% limit</th><th class="num">Advances</th><th class="num">Still available</th><th></th></tr>${sum}</table></div>
+    <div class="scroll"><table><tr><th>Date</th><th>Employee</th><th class="num">Amount</th><th>Note</th><th class="noprint"></th></tr>${list}</table></div>`;
+}
+async function addAdvance() {
+  const empId = $('a_emp').value, date = $('a_date').value, amount = +$('a_amt').value;
+  if (!empId || !date || !(amount > 0)) return alert('Select employee and date, and enter an amount');
+  const e = S.employees.find(x => x.id === empId);
+  const before = calc(e);
+  const res = await db.from('advances').insert({ employee_id: empId, advance_date: date, amount, note: $('a_note').value.trim() || null });
+  if (!ok(res)) return;
+  const newTotal = before.adv + amount;
+  await refresh();
+  if (newTotal > before.limit + 0.0001)
+    toast(`⚠ ${e.name}: advances ${rm(newTotal)} exceed the 70% limit of ${rm(before.limit)} (saved anyway)`, true);
+  else toast('Advance saved');
+}
+async function delAdvance(id) {
+  if (!confirm('Delete this advance?')) return;
+  if (!ok(await db.from('advances').delete().eq('id', id))) return;
+  await refresh();
+}
+
+// ====== PAYROLL ======
+function viewPayroll() {
+  if (!S.employees.length) return '<div class="card">No employees in this branch yet.</div>';
+  let tg = 0, ta = 0, tn = 0;
+  const rows = S.employees.map(e => {
+    const c = calc(e); tg += c.gross; ta += c.adv; tn += c.net;
+    return `<tr class="${c.over ? 'over' : ''}"><td>${esc(e.name)}</td><td>${e.pay_type === 'monthly' ? 'Monthly' : 'Daily'}</td>
+      <td class="num">${rm(c.rate)}</td><td class="num">${c.worked}</td><td class="num">${c.off}</td>
+      <td class="num">${rm(c.base)}</td><td class="num">${rm(c.bonus)}</td><td class="num">${rm(c.gross)}</td>
+      <td class="num">${rm(c.adv)}</td><td class="num"><b>${rm(c.net)}</b></td>
+      <td>${c.over ? '<span class="warn">⚠ Advance over 70%</span>' : ''}</td></tr>`;
+  }).join('');
+  let saved = '';
+  if (S.records.length) {
+    let sg = 0, sa = 0, sn = 0;
+    const r = S.records.map(x => { sg += +x.gross_amount; sa += +x.advance_total; sn += +x.net_amount;
+      return `<tr><td>${esc(x.employee_name)}</td><td>${x.pay_type === 'monthly' ? 'Monthly' : 'Daily'}</td>
+      <td class="num">${rm(x.rate_used)}</td><td class="num">${x.days_worked}</td><td class="num">${x.days_off}</td>
+      <td class="num">${rm(x.base_amount)}</td><td class="num">${rm(x.bonus_amount)}</td><td class="num">${rm(x.gross_amount)}</td>
+      <td class="num">${rm(x.advance_total)}</td><td class="num"><b>${rm(x.net_amount)}</b></td></tr>`; }).join('');
+    saved = `<h3 style="margin-top:24px">Saved record - ${esc(S.records[0].branch_name)}, ${S.month}</h3>
+      <div class="scroll"><table><tr><th>Employee</th><th>Type</th><th class="num">Rate</th><th class="num">Worked</th><th class="num">Off</th>
+      <th class="num">Base</th><th class="num">Bonus / Deduction</th><th class="num">Gross</th><th class="num">Advance</th><th class="num">Net pay</th></tr>
+      ${r}<tr class="total"><td colspan="7">Total</td><td class="num">${rm(sg)}</td><td class="num">${rm(sa)}</td><td class="num">${rm(sn)}</td></tr></table></div>
+      <div class="hint">This is the snapshot saved when the month was closed. It does not change if you edit rates later.</div>`;
+  } else saved = '<div class="hint">No saved record for this month yet. To see past months, change the Month picker above.</div>';
+  return `<h3>Payroll calculation - ${S.month}</h3>
+    <div class="scroll"><table><tr><th>Employee</th><th>Type</th><th class="num">Rate</th><th class="num">Worked</th><th class="num">Off</th>
+    <th class="num">Base</th><th class="num">Bonus / Deduction</th><th class="num">Gross</th><th class="num">Advance</th><th class="num">Net pay</th><th></th></tr>
+    ${rows}<tr class="total"><td colspan="7">Total</td><td class="num">${rm(tg)}</td><td class="num">${rm(ta)}</td><td class="num">${rm(tn)}</td><td></td></tr></table></div>
+    <p class="noprint"><button onclick="closeMonth()">Close month &amp; save record</button>
+    <button class="light" onclick="window.print()">Print</button></p>${saved}`;
+}
+async function closeMonth() {
+  const br = S.branches.find(b => b.id === S.branchId); const { first } = monthInfo();
+  if (!confirm(`Save payroll record for ${br.name}, ${S.month}?\nIf a record already exists for this month it will be overwritten.`)) return;
+  const rows = S.employees.map(e => { const c = calc(e);
+    return { employee_id: e.id, branch_id: S.branchId, month: first, employee_name: e.name, branch_name: br.name,
+      pay_type: e.pay_type, rate_used: c.rate, days_worked: c.worked, days_off: c.off,
+      base_amount: c.base, bonus_amount: c.bonus, gross_amount: c.gross, advance_total: c.adv, net_amount: c.net }; });
+  if (!ok(await db.from('payroll_records').upsert(rows, { onConflict: 'employee_id,month' }))) return;
+  toast('Payroll record saved'); await refresh();
+}
+
+start();
+</script>
+</body>
+</html>
